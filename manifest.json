@@ -1,8 +1,8 @@
 {
   "id": "catego",
   "name": "Catego",
-  "version": "0.3.6",
-  "minAppVersion": "1.4.0",
+  "version": "0.3.7",
+  "minAppVersion": "1.8.7",
   "description": "Argument-mapping canvas: typed nodes and relations, logical operators, regions, and notes-as-nodes. A richer alternative to core Canvas.",
   "author": "huricanee",
   "isDesktopOnly": false

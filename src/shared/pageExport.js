@@ -68,6 +68,10 @@ export function collectKatexCss() {
 const blockCache = new Map(); // layout key → { xhtml, h }
 const blockKey = (n) => [n.text, n.width || 220, n.fontSize || 14, n.align || 'left', n.style === 'text' ? 't' : 'n'].join('\u0000');
 
+// The measuring host: off screen, cut off from the page's own styles.
+const HOST_CSS = ':host{all:initial;position:absolute;left:-100000px;top:0;visibility:hidden;pointer-events:none}';
+let measureSheet = null;
+
 /** { nodeId: { xhtml, h } } for every node of `nodes` that has text. */
 export function layoutBlocks(nodes) {
   const out = {};
@@ -81,11 +85,15 @@ export function layoutBlocks(nodes) {
   // A shadow root: the host page's own CSS (an Obsidian theme, say) must not
   // leak into the measurement — the picture is drawn with these rules only.
   const host = document.createElement('div');
-  host.style.cssText = 'all:initial;position:absolute;left:-100000px;top:0;visibility:hidden;pointer-events:none;';
-  const root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
-  const style = document.createElement('style');
-  style.textContent = `${collectKatexCss()}\n${BLOCK_CSS}`;
-  root.appendChild(style);
+  if (!host.attachShadow || typeof CSSStyleSheet === 'undefined') return out; // plain text instead
+  const root = host.attachShadow({ mode: 'open' });
+  try {
+    if (!measureSheet) {
+      measureSheet = new CSSStyleSheet();
+      measureSheet.replaceSync(`${HOST_CSS}\n${collectKatexCss()}\n${BLOCK_CSS}`);
+    }
+    root.adoptedStyleSheets = [measureSheet];
+  } catch { measureSheet = null; return out; }
   document.body.appendChild(host);
   try {
     const ser = new XMLSerializer();
@@ -97,7 +105,9 @@ export function layoutBlocks(nodes) {
       const el = document.createElement('div');
       el.className = 'cx-block';
       el.style.cssText = `padding:${isText ? '4px 8px' : '8px 14px'};font-size:${n.fontSize || 14}px;text-align:${n.align || 'left'};`;
-      el.innerHTML = renderRichToHtml(String(n.text));
+      // Parsed in an inert document (nothing runs or loads), then moved over.
+      const parsed = new DOMParser().parseFromString(renderRichToHtml(String(n.text)), 'text/html');
+      for (const child of Array.from(parsed.body.childNodes)) el.appendChild(document.importNode(child, true));
       // Not drawn anyway, and they would bloat every picture / break offline:
       el.querySelectorAll('.katex-mathml, img, script, style, link').forEach((x) => x.remove());
       wrap.appendChild(el);

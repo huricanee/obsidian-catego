@@ -282,7 +282,7 @@ export default function Board({
   // Paged document: page rectangles + the area the view may roam (null = infinite).
   const layout = useMemo(
     () => computeDocLayout(state.doc, state),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when the listed values change, on purpose
     [state.doc, state.nodes, state.regions, state.strokes, state.arrows],
   );
   const layoutRef = useRef(layout);
@@ -677,7 +677,7 @@ export default function Board({
     }));
   }, []);
 
-  // eslint-disable-next-line no-unused-vars
+  // eslint-disable-next-line no-unused-vars -- the name is dropped from the rest object
   const { send, users, connected, suppressRef } = useSyncHook({
     getState: () => stateRef.current,
     applyDelta,
@@ -893,7 +893,7 @@ export default function Board({
   // A document opened without a saved view starts on its first page.
   useEffect(() => {
     if (stateRef.current.doc && !(initial && initial.viewport)) fitPage(0, computeDocLayout(stateRef.current.doc, stateRef.current));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when the listed values change, on purpose
   }, []);
   // Pages are derived from the content: when the document shrinks, pull the
   // view back onto it.
@@ -1499,7 +1499,7 @@ export default function Board({
     for (const st of (state.strokes || [])) {
       if (selection.strokeIds.has(st.id)) send({ type: 'stroke:update', id: st.id, updates: { points: st.points, width: st.width } });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when the listed values change, on purpose
   }, [selDragEnd]);
 
   /* ================================================================

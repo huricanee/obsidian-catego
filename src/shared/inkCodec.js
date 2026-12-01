@@ -87,7 +87,8 @@ export function packStroke(stroke) {
   let enc = packedOf.get(stroke);
   if (enc === undefined) { enc = encodePoints(stroke.points); packedOf.set(stroke, enc); }
   if (!enc) return stroke;
-  const { points, ...rest } = stroke; // eslint-disable-line no-unused-vars
+  const rest = { ...stroke };
+  delete rest.points;
   return enc.pr ? { ...rest, pts: enc.pts, pr: 1 } : { ...rest, pts: enc.pts };
 }
 

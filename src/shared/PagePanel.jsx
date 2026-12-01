@@ -68,7 +68,7 @@ export default function PagePanel({ state, layout, pdf, light, current, onGo, on
   const [getState] = useState(() => () => stateRef.current);
   const sigs = useMemo(
     () => pageSignatures(state, layout),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when the listed values change, on purpose
     [state.strokes, state.nodes, layout],
   );
   const last = layout.count - 1; // the trailing blank sheet

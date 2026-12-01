@@ -951,7 +951,7 @@ export default function Canvas({
   editingNodeId,
   setEditingNodeId,
   // mode currently unused inside Canvas; kept for future hotkey routing.
-  // eslint-disable-next-line no-unused-vars
+  // eslint-disable-next-line no-unused-vars -- the name is dropped from the rest object
   mode,
   // Keyboard arrow-drag state, owned by App. When set, Canvas renders a
   // preview line from the source node's anchor to the virtual cursor.
@@ -3629,7 +3629,7 @@ export default function Canvas({
     if (!editingNodeId) { setEditPreview(null); return; }
     const n = nodes[editingNodeId];
     updateEditPreview(editingNodeId, n ? n.text : '');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when the listed values change, on purpose
   }, [editingNodeId]);
 
   // When edit mode is entered (via Tab from App), focus the editable text

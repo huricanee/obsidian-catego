@@ -1,7 +1,7 @@
-- **Much smaller notebooks**: handwriting is stored packed — a 36 MB notebook becomes about 4 MB, with no visible change. Older files open as before and are converted the next time they are edited. **Update the plugin on all your devices before editing**: versions before 0.3.6 do not show ink saved in the new form (it is kept, not lost).
-- **Faster on pages with a lot of ink**: saving no longer rewrites all the ink, scrolling and zooming no longer save the file at all, and only the ink near the view is drawn.
-- **The notebook reopens where you left it** (position and zoom, remembered per device).
-- **Ink moves only after it is selected**: dragging across handwriting with the Select tool draws a selection instead of moving the stroke under the pointer; a click selects a stroke.
-- **Tool options** (pen, highlighter, eraser, select) open when the tool's button is pressed a second time, not when the tool is picked.
-- **Pages for an AI assistant**: for a notebook that has an assistant inbox (`Name.agent.md` / `Name.agent.json`) the plugin keeps a read-only folder `Name.agent/` — a picture of every page (`pages/page-N.png`), `pages.json` (layout, page count, occupied areas, typed blocks) and `applied.json` (where each inbox operation went, or why it failed). Command: "Export pages for the assistant (this notebook)".
-- A block added by the assistant is never placed on top of existing content.
+## 0.3.7
+
+Fixes for the automated plugin review — no change in behaviour.
+
+- Page pictures for the assistant: text blocks are measured with a constructable stylesheet inside a shadow root and parsed with `DOMParser` (no `<style>` element, no inline styles on the host, no `innerHTML`).
+- Lint directives carry a reason.
+- `minAppVersion` is now 1.8.7 (the per-device view position uses `loadLocalStorage` / `saveLocalStorage`).

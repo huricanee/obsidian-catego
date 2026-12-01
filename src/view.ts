@@ -145,8 +145,7 @@ export class CategoView extends TextFileView {
     const key = this.viewKey();
     if (!key) return null;
     try {
-      const app = this.app as any;
-      const raw = typeof app.loadLocalStorage === 'function' ? app.loadLocalStorage(key) : this.prefs.get(key);
+      const raw = this.app.loadLocalStorage(key);
       const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (v && [v.panX, v.panY, v.zoom].every((n: any) => typeof n === 'number' && isFinite(n)) && v.zoom > 0) return { panX: v.panX, panY: v.panY, zoom: v.zoom };
     } catch { /* no saved view */ }
@@ -160,8 +159,7 @@ export class CategoView extends TextFileView {
     if (text === this.lastView) return;
     this.lastView = text;
     try {
-      const app = this.app as any;
-      if (typeof app.saveLocalStorage === 'function') app.saveLocalStorage(key, text); else this.prefs.set(key, text);
+      this.app.saveLocalStorage(key, text);
     } catch { /* not remembered this time */ }
   }
 
