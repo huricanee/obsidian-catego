@@ -6,6 +6,7 @@ import Board from './shared/Board.jsx';
 import { CategoBoard, parseBoard, serializeBoard, emptyBoard } from './format';
 // @ts-ignore — pure ESM logic shared with the web app and the CLI
 import { parseAgentFile, parseAgentMarkdown, AGENT_FILE_SUFFIX, AGENT_MD_SUFFIX } from './shared/agentOps.js';
+import { agentEnabled, exportBoardPages, writeReceipts, moveAgentDir } from './agentExport';
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif']);
 
@@ -16,7 +17,7 @@ interface Bridge {
   renameNote?: (oldPath: string, newPath: string, newTitle: string) => void;
   importPdfSrc?: (src: string) => Promise<void>;
   addImageSrc?: (src: string, clientX?: number, clientY?: number) => void;
-  applyAgentOps?: (ops: any[], done: string[]) => string[];
+  applyAgentOps?: (ops: any[], done: string[]) => { applied: string[]; receipts: any[] };
 }
 
 /**
@@ -29,6 +30,9 @@ export class CategoView extends TextFileView {
   private reload = 0;
   private bridge: Bridge = {};
   private agentStamp = '';
+  private exportTimer: number | null = null;
+  private exporting = false;
+  private exportQueued = false;
 
   // Where the board's pictures and PDFs live: ordinary vault files, referenced
   // by vault path (so they sync, back up and open like any attachment).
@@ -71,6 +75,9 @@ export class CategoView extends TextFileView {
     this.renderBoard();
     this.agentStamp = '';
     window.setTimeout(() => this.syncAgent(), 400);
+    // Catch up on the assistant's page pictures if they are out of date. Late:
+    // when the change came through sync, the other device's export follows it.
+    this.scheduleExport(30000);
   }
 
   clear() { this.board = emptyBoard(); }
@@ -93,6 +100,7 @@ export class CategoView extends TextFileView {
   }
 
   async onClose() {
+    if (this.exportTimer != null) { window.clearTimeout(this.exportTimer); this.exportTimer = null; }
     if (this.root) { this.root.unmount(); this.root = null; }
   }
 
@@ -101,7 +109,7 @@ export class CategoView extends TextFileView {
     this.root.render(
       createElement(Board, {
         key: this.reload,
-        initial: { nodes: this.board.nodes, arrows: this.board.arrows, regions: this.board.regions, strokes: this.board.strokes, notes: this.board.notes, doc: this.board.doc || null },
+        initial: { nodes: this.board.nodes, arrows: this.board.arrows, regions: this.board.regions, strokes: this.board.strokes, notes: this.board.notes, doc: this.board.doc || null, viewport: this.loadViewport() },
         onPersist: (g: any) => this.persist(g),
         onOpenNote: (p: string) => this.openNote(p),
         onRenameNoteFile: (oldPath: string, newTitle: string) => this.renameNoteFile(oldPath, newTitle),
@@ -127,7 +135,43 @@ export class CategoView extends TextFileView {
     this.app.fileManager.renameFile(file, newPath).catch((e: any) => new Notice(`Rename failed: ${e?.message ?? e}`));
   }
 
+  // --- where the reader was ---------------------------------------------------
+  // The view (scroll position + zoom) of each board is remembered per device —
+  // screens differ, and it must not travel through sync or touch the board file.
+  private viewKey(path = this.file?.path): string | null { return path ? `catego-view:${path}` : null; }
+  private lastView = '';
+
+  private loadViewport(): any {
+    const key = this.viewKey();
+    if (!key) return null;
+    try {
+      const app = this.app as any;
+      const raw = typeof app.loadLocalStorage === 'function' ? app.loadLocalStorage(key) : this.prefs.get(key);
+      const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (v && [v.panX, v.panY, v.zoom].every((n: any) => typeof n === 'number' && isFinite(n)) && v.zoom > 0) return { panX: v.panX, panY: v.panY, zoom: v.zoom };
+    } catch { /* no saved view */ }
+    return null;
+  }
+
+  private saveViewport(vp: any, path = this.file?.path) {
+    const key = this.viewKey(path);
+    if (!key || !vp) return;
+    const text = JSON.stringify({ panX: Math.round(vp.panX * 10) / 10, panY: Math.round(vp.panY * 10) / 10, zoom: Math.round(vp.zoom * 1000) / 1000 });
+    if (text === this.lastView) return;
+    this.lastView = text;
+    try {
+      const app = this.app as any;
+      if (typeof app.saveLocalStorage === 'function') app.saveLocalStorage(key, text); else this.prefs.set(key, text);
+    } catch { /* not remembered this time */ }
+  }
+
   private persist(graph: any) {
+    this.saveViewport(graph.viewport);
+    // Scrolling and zooming are not changes of the board: the file is written
+    // (and synced, and re-exported) only when its content changed.
+    const b = this.board;
+    if (graph.nodes === b.nodes && graph.arrows === b.arrows && graph.regions === b.regions && graph.strokes === b.strokes
+      && (!graph.notes || graph.notes === b.notes) && JSON.stringify(graph.doc || null) === JSON.stringify(b.doc || null)) return;
     this.board.nodes = graph.nodes;
     this.board.arrows = graph.arrows;
     this.board.regions = graph.regions;
@@ -135,6 +179,31 @@ export class CategoView extends TextFileView {
     this.board.doc = graph.doc || null;
     if (graph.notes) this.board.notes = graph.notes;
     this.requestSave();
+    this.scheduleExport(6000);
+  }
+
+  // --- pages for the assistant (Name.agent/, see agentExport.ts) -------------
+  // Re-exported a few seconds after the last change, changed pages only.
+  private scheduleExport(ms: number) {
+    if (this.exportTimer != null) window.clearTimeout(this.exportTimer);
+    this.exportTimer = window.setTimeout(() => { this.exportTimer = null; this.runExport(); }, ms);
+  }
+
+  async runExport(force = false): Promise<{ written: number } | null> {
+    const file = this.file;
+    if (!file) return null;
+    if (this.exporting) { this.exportQueued = true; return null; }
+    this.exporting = true;
+    try {
+      if (!force && !(await agentEnabled(this.app, file))) return null;
+      return await exportBoardPages(this.app, file, this.board, { force });
+    } catch (e) {
+      console.error('Catego: page export failed', e);
+      return null;
+    } finally {
+      this.exporting = false;
+      if (this.exportQueued) { this.exportQueued = false; this.scheduleExport(3000); }
+    }
   }
 
   /** A note generated from the board (its highlights): `Name — kind.md` next to it. */
@@ -174,11 +243,15 @@ export class CategoView extends TextFileView {
       const seen = new Set(done);
       const pending = ops.filter((o: any) => !seen.has(o.id));
       if (pending.length) {
-        const applied = this.bridge.applyAgentOps(pending, done);
+        const { applied, receipts } = this.bridge.applyAgentOps(pending, done);
         if (applied.length) {
           // Saved together with the objects by the board's next persist().
           this.board.agentApplied = [...done, ...applied];
           new Notice(`Catego: ${applied.length} change${applied.length === 1 ? '' : 's'} from the assistant`);
+          // Tell the assistant where each block went (or why it did not), and
+          // show it the result soon.
+          if (this.file) writeReceipts(this.app, this.file, receipts).catch(() => {});
+          this.scheduleExport(2500);
         }
       }
       this.agentStamp = stamp;
@@ -227,6 +300,8 @@ export class CategoView extends TextFileView {
         const to = this.agentPath(suffix);
         if (to) this.app.vault.adapter.exists(from).then((yes) => (yes ? this.app.vault.adapter.rename(from, to) : undefined)).catch(() => {});
       }
+      moveAgentDir(this.app, oldPath, this.file).catch(() => {});
+      if (this.lastView) { const v = this.lastView; this.lastView = ''; this.saveViewport(JSON.parse(v)); }
     }
     if (this.bridge.renameNote) this.bridge.renameNote(oldPath, file.path, file.basename);
   }

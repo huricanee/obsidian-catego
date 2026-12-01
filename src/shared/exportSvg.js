@@ -280,7 +280,7 @@ function renderRegion(r) {
 /* ----------------------------------------------------------------
    Per-node SVG
    ---------------------------------------------------------------- */
-function renderNode(n, theme, images) {
+function renderNode(n, theme, images, rich, light) {
   const { w, h } = nodeDims(n);
   const kindDef = n.kind ? NODE_KINDS[n.kind] : null;
   const parts = [];
@@ -356,12 +356,26 @@ function renderNode(n, theme, images) {
   const tspans = wrappedLines.map((ln, i) =>
     `<tspan x="${n.x + w / 2 + (n.negated ? 5 : 0)}" y="${startY + i * lineH}">${esc(ln)}</tspan>`
   ).join('');
-  // Text nodes colour their text with the node color.
-  const textFill = n.style === 'text' ? (n.color || theme.text) : theme.text;
-  parts.push(
-    `<text font-family="${fontFamily}" font-size="${fontSize}" ` +
-      `text-anchor="middle" fill="${textFill}">${tspans}</text>`
-  );
+  // Text nodes colour their text with the node color (lightness-flipped on
+  // white paper, like the ink — a white block must not vanish).
+  const ownColor = n.color || theme.text;
+  const textFill = n.style === 'text' ? (light ? flipLightness(ownColor) : ownColor) : theme.text;
+  const block = rich && rich[n.id];
+  if (block) {
+    // Markdown + LaTeX laid out by the browser, exactly as on screen
+    // (see pageExport.js): the block's XHTML inside a foreignObject.
+    const fh = Math.max(isText ? 0 : h, block.h);
+    parts.push(
+      `<foreignObject x="${n.x}" y="${n.y}" width="${w}" height="${fh}">` +
+        `<div xmlns="http://www.w3.org/1999/xhtml" class="cx-wrap${isText ? '' : ' cx-node'}" style="color:${textFill};height:${fh}px">${block.xhtml}</div>` +
+      `</foreignObject>`
+    );
+  } else {
+    parts.push(
+      `<text font-family="${fontFamily}" font-size="${fontSize}" ` +
+        `text-anchor="middle" fill="${textFill}">${tspans}</text>`
+    );
+  }
 
   // Status pill below the node, left-aligned, font matched to the kind label.
   if (n.status && NODE_STATUSES[n.status]) {
@@ -626,7 +640,7 @@ export function buildExportSvg(state, options = {}) {
     .map(r => renderRegion(r))
     .join('');
   const nodeSvg = Object.values(state.nodes || {})
-    .map(n => renderNode(n, theme, options.images))
+    .map(n => renderNode(n, theme, options.images, options.rich, light))
     .join('');
   const arrowSvg = Object.values(state.arrows || {})
     .map(a => renderArrow(a, state, theme))
@@ -649,6 +663,7 @@ export function buildExportSvg(state, options = {}) {
     `<svg xmlns="http://www.w3.org/2000/svg" ` +
       `width="${outW}" height="${outH}" ` +
       `viewBox="${bb.x} ${bb.y} ${bb.w} ${bb.h}">` +
+      (options.css ? `<style><![CDATA[${String(options.css).replace(/\]\]>/g, '')}]]></style>` : '') +
       (options.transparent ? '' : `<rect x="${bb.x}" y="${bb.y}" width="${bb.w}" height="${bb.h}" fill="${theme.bg}"/>`) +
       (options.rect && options.paper && !options.transparent ? renderPaper(bb, options.paper, light) : '') +
       // Z-order matches on-screen: regions (back) → arrows → nodes → ink (front)

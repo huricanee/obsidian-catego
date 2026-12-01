@@ -1,8 +1,7 @@
-- **Highlight the text of a PDF**: the highlighter, when it starts on the text of a PDF page, marks the text itself (option "Text"). Select a highlight and use "Copy text" to copy its words.
-- **Highlights view**: the page strip can show only the pages with highlights; "Highlights → note" collects all highlighted text into `Name — highlights.md` next to the notebook, with links to the PDF pages.
-- **Finger scrolling**: inertia reworked — it now works for one- and two-finger scrolls and repeated flicks add up.
-- **Pen only**: once a stylus has been used on the device, fingers never draw or erase (remembered between sessions).
-- **Selection options** are a popup above or below the selection, opened by tapping the selected objects.
-- The options bar of Select and Eraser hides when the tool button is pressed again.
-- **Hotkeys** follow the toolbar: `1` select, `2` pen, `3` highlighter, `4` eraser, `5` text, `6` node, `7` arrow, `8` region, `9` figure, `H` move.
-- Sheet grid lines are now exactly where ink snaps.
+- **Much smaller notebooks**: handwriting is stored packed — a 36 MB notebook becomes about 4 MB, with no visible change. Older files open as before and are converted the next time they are edited. **Update the plugin on all your devices before editing**: versions before 0.3.6 do not show ink saved in the new form (it is kept, not lost).
+- **Faster on pages with a lot of ink**: saving no longer rewrites all the ink, scrolling and zooming no longer save the file at all, and only the ink near the view is drawn.
+- **The notebook reopens where you left it** (position and zoom, remembered per device).
+- **Ink moves only after it is selected**: dragging across handwriting with the Select tool draws a selection instead of moving the stroke under the pointer; a click selects a stroke.
+- **Tool options** (pen, highlighter, eraser, select) open when the tool's button is pressed a second time, not when the tool is picked.
+- **Pages for an AI assistant**: for a notebook that has an assistant inbox (`Name.agent.md` / `Name.agent.json`) the plugin keeps a read-only folder `Name.agent/` — a picture of every page (`pages/page-N.png`), `pages.json` (layout, page count, occupied areas, typed blocks) and `applied.json` (where each inbox operation went, or why it failed). Command: "Export pages for the assistant (this notebook)".
+- A block added by the assistant is never placed on top of existing content.

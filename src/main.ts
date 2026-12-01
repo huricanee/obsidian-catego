@@ -1,6 +1,7 @@
 import { Plugin, TFile, TFolder, Notice } from 'obsidian';
 import { CategoView, VIEW_TYPE_CATEGO } from './view';
-import { emptyBoard, serializeBoard } from './format';
+import { emptyBoard, serializeBoard, parseBoard } from './format';
+import { agentEnabled, exportBoardPages, exportIsStale } from './agentExport';
 // @ts-ignore — pure ESM geometry, shared with the web app
 import { makeDoc } from './shared/pages.js';
 
@@ -48,6 +49,29 @@ export default class CategoPlugin extends Plugin {
       id: 'new-notebook',
       name: 'Create new notebook (sheets)',
       callback: () => this.newBoard(this.activeFolder(), serializeBoard({ ...emptyBoard(), doc: makeDoc('a4', 'ruled') }), 'Notebook'),
+    });
+
+    // Pages as pictures for an AI assistant (Name.agent/): also turns the
+    // automatic export on for a notebook that has no assistant inbox yet.
+    this.addCommand({
+      id: 'export-pages-for-assistant',
+      name: 'Export pages for the assistant (this notebook)',
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(CategoView);
+        if (!view || !view.file) return false;
+        if (!checking) {
+          view.runExport(true).then((res) => new Notice(res ? `Catego: ${res.written} page picture${res.written === 1 ? '' : 's'} written` : 'Catego: export failed (see the console)'));
+        }
+        return true;
+      },
+    });
+
+    // Notebooks changed while they were not open here (another device, an
+    // older plugin): bring their page pictures up to date once Obsidian — and
+    // its sync — has settled.
+    this.app.workspace.onLayoutReady(() => {
+      const timer = window.setTimeout(() => this.catchUpExports(), 45000);
+      this.register(() => window.clearTimeout(timer));
     });
 
     // Add the active file (note, PDF, image, …) as a node in the open board.
@@ -99,6 +123,19 @@ export default class CategoPlugin extends Plugin {
         }
       }),
     );
+  }
+
+  private async catchUpExports() {
+    const open = new Set(this.app.workspace.getLeavesOfType(VIEW_TYPE_CATEGO).map((l) => (l.view as CategoView).file?.path));
+    for (const file of this.app.vault.getFiles()) {
+      if (file.extension !== 'catego' || open.has(file.path)) continue; // an open board exports itself
+      try {
+        if (!(await agentEnabled(this.app, file)) || !(await exportIsStale(this.app, file))) continue;
+        const text = await this.app.vault.read(file);
+        await exportBoardPages(this.app, file, text.trim() ? parseBoard(text) : emptyBoard());
+      } catch (e) { console.error('Catego: page export failed', file.path, e); }
+      await new Promise((r) => window.setTimeout(r, 200)); // stay out of the way
+    }
   }
 
   private activeCategoView(): CategoView | null {

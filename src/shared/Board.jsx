@@ -314,20 +314,11 @@ export default function Board({
   // Unified tool mode: 'select' | 'move' | 'draw' | 'eraser'
   // Mobile defaults to 'move' (pan + drag nodes), desktop to 'select'
   const [toolMode, setToolMode] = useState(isMobile ? 'move' : 'select');
-  // Pen options panel (colour / width / opacity). Always there with a mouse;
-  // on a touch screen it opens on demand (tap the pen button again, or
-  // long-press the board with a finger) and closes once you write.
-  const [penPanelOpen, setPenPanelOpen] = useState(true);
-  // Options bars of the other tools: pressing the active tool's button again
-  // hides / shows its bar (remembered).
-  const [optsHidden, setOptsHidden] = useState(() => {
-    try { return JSON.parse(prefs.get('catego-opts-hidden') || '{}') || {}; } catch { return {}; }
-  });
-  const toggleOpts = useCallback((key) => setOptsHidden((h) => {
-    const next = { ...h, [key]: !h[key] };
-    prefs.set('catego-opts-hidden', JSON.stringify(next));
-    return next;
-  }), [prefs]);
+  // Options bar of the active tool (select / pen / highlighter / eraser):
+  // closed when a tool is picked, so it never covers the page — pressing the
+  // active tool's button again (or a long press with a finger) shows / hides it.
+  const [optsOpen, setOptsOpen] = useState(false);
+  const keepOptsRef = useRef(false);
   // A stylus has been used on this device: from then on fingers only scroll,
   // zoom and tap — they never draw (remembered, so it holds from the first
   // touch of every later session).
@@ -346,6 +337,11 @@ export default function Board({
   // Pen kind: 'pen' or 'highlighter' (wide, translucent, constant width). Each
   // keeps its own colour / width / opacity; the other one's are parked here.
   const [penKind, setPenKind] = useState('pen');
+  const toolKey = toolMode === 'lasso' ? 'select' : toolMode === 'draw' ? penKind : toolMode;
+  useEffect(() => {
+    if (keepOptsRef.current) { keepOptsRef.current = false; return; }
+    setOptsOpen(false);
+  }, [toolKey]);
   // Select tool: drag a rectangle, or draw a free loop (lasso).
   const [selectKind, setSelectKind] = useState('rect');
   // What a rectangle / lasso picks up: everything, only ink, or only objects.
@@ -377,8 +373,8 @@ export default function Board({
   }, []);
   // Long press: pen options (switching to the pen if needed).
   const onFingerLongPress = useCallback(() => {
-    if (toolModeRef.current === 'draw') setPenPanelOpen((v) => !v);
-    else { setToolMode('draw'); setPenPanelOpen(true); }
+    if (toolModeRef.current === 'draw') setOptsOpen((v) => !v);
+    else { keepOptsRef.current = true; setToolMode('draw'); setOptsOpen(true); }
   }, []);
   // Pens: three slots per kind (see defaultPens); the one in hand supplies
   // colour / width / opacity, and editing those edits the slot.
@@ -1870,14 +1866,15 @@ export default function Board({
         im.src = url;
       })).then(([w, h]) => placeImage(src, w, h, at));
     };
+    // → { applied: [opId], receipts: [...] } (see agentOps.js)
     bridge.applyAgentOps = (ops, done) => {
-      let applied = [];
+      let out = { applied: [], receipts: [] };
       commitBulk((st) => {
         const res = applyAgentOps(st, ops, done);
-        applied = res.applied;
+        out = { applied: res.applied, receipts: res.receipts };
         return res.changed ? res.state : null;
       });
-      return applied;
+      return out;
     };
   });
 
@@ -3073,7 +3070,7 @@ export default function Board({
   // Pen / highlighter buttons: pick that pen; pressing the active one again
   // shows / hides its options bar.
   const pickPen = useCallback((kind) => {
-    if (toolMode === 'draw' && penKind === kind) { setPenPanelOpen((v) => !v); return; }
+    if (toolMode === 'draw' && penKind === kind) { setOptsOpen((v) => !v); return; }
     switchPenKind(kind);
     setToolMode('draw');
   }, [toolMode, penKind, switchPenKind]);
@@ -3516,7 +3513,7 @@ export default function Board({
       <div className="toolbar toolbar-tools">
         <button
           className={`toolbar-btn${(toolMode === 'select' || toolMode === 'lasso') ? ' tool-active' : ''}`}
-          onClick={() => ((toolMode === 'select' || toolMode === 'lasso') ? toggleOpts('select') : setToolMode('select'))}
+          onClick={() => ((toolMode === 'select' || toolMode === 'lasso') ? setOptsOpen((v) => !v) : setToolMode('select'))}
           title="Select — press again to show / hide its options"
         >
           <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
@@ -3546,7 +3543,7 @@ export default function Board({
         </button>
         <button
           className={`toolbar-btn${toolMode === 'eraser' ? ' tool-active' : ''}`}
-          onClick={() => (toolMode === 'eraser' ? toggleOpts('eraser') : setToolMode('eraser'))}
+          onClick={() => (toolMode === 'eraser' ? setOptsOpen((v) => !v) : setToolMode('eraser'))}
           title="Eraser — press again to show / hide its options"
         >
           <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
@@ -3654,7 +3651,7 @@ export default function Board({
         </button>
 
         {/* Options of the active tool — a slim bar hanging under the toolbar. */}
-        {(toolMode === 'select' || toolMode === 'lasso') && !optsHidden.select && (
+        {(toolMode === 'select' || toolMode === 'lasso') && optsOpen && (
           <div className="tool-options">
             <button className={`opt-chip${selectKind === 'rect' ? ' active' : ''}`} onClick={() => setSelectKind('rect')} title="Drag a rectangle to select">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2.5" y="3.5" width="11" height="9" rx="1" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.4 1.8" /></svg>
@@ -3678,7 +3675,7 @@ export default function Board({
             <span className="opt-hint">Drag down from a line to open space below it · drag up to close a gap</span>
           </div>
         )}
-        {toolMode === 'draw' && penPanelOpen && (
+        {toolMode === 'draw' && optsOpen && (
           <div className="tool-options">
             <div className="opt-pens">
               {pens[penKind].map((pn, i) => {
@@ -3731,7 +3728,7 @@ export default function Board({
             )}
           </div>
         )}
-        {toolMode === 'eraser' && !optsHidden.eraser && (
+        {toolMode === 'eraser' && optsOpen && (
           <div className="tool-options">
             <button className={`opt-chip${eraserMode === 'object' ? ' active' : ''}`} onClick={() => setEraserMode('object')} title="Removes whole strokes and objects">Whole</button>
             <button className={`opt-chip${eraserMode === 'pixel' ? ' active' : ''}`} onClick={() => setEraserMode('pixel')} title="Rubs out parts of strokes">Partial</button>

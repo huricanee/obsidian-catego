@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useMemo, memo } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo, memo, forwardRef, useImperativeHandle, startTransition } from 'react';
 import { getStroke } from 'perfect-freehand';
 import './canvas.css';
 import 'katex/dist/katex.min.css';
@@ -399,25 +399,6 @@ export function resolveEndpoint(arrow, end, nodes, arrows, heights, edgeKinds, r
 }
 
 /* ================================================================
-   Utility: convert freehand points to smoothed SVG path
-   ================================================================ */
-function pointsToPath(points) {
-  if (!points || points.length === 0) return '';
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y} l 0.01 0`; // a dot — still hittable
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 1; i < points.length; i++) {
-    const prev = points[i - 1];
-    const cur = points[i];
-    const mx = (prev.x + cur.x) / 2;
-    const my = (prev.y + cur.y) / 2;
-    d += ` Q ${prev.x} ${prev.y}, ${mx} ${my}`;
-  }
-  const last = points[points.length - 1];
-  d += ` L ${last.x} ${last.y}`;
-  return d;
-}
-
-/* ================================================================
    Utility: Excalidraw-style "gel pen" freehand stroke.
    Uses perfect-freehand to build a variable-width outline (pressure
    simulated from speed) and returns a FILLED SVG path string.
@@ -469,7 +450,15 @@ function appendStrokePoint(cs, x, y, mods) {
     if (cs.shape === 'line') cs.points = [cs.points[0], lineEndPoint(cs.points[0], x, y, mods)];
     return;
   }
-  cs.points.push(penPoint(x, y));
+  // A resting pen reports the same spot again and again (240 times a second):
+  // one point is enough — it keeps the firmest pressure.
+  const q = penPoint(x, y);
+  const last = cs.points[cs.points.length - 1];
+  if (last && last.x === q.x && last.y === q.y) {
+    if (q.p != null && q.p > (last.p || 0)) cs.points[cs.points.length - 1] = q;
+    return;
+  }
+  cs.points.push(q);
 }
 const modsOf = (e) => ({ lock: !!e.shiftKey, free: !!(e.metaKey || e.ctrlKey) });
 
@@ -502,6 +491,44 @@ function steadyPen(points) {
   }
   return out;
 }
+// The outline perfect-freehand returns has two vertices per pen sample, most of
+// them on a straight or gently curving run. Dropping those that lie within
+// OUTLINE_EPS of the simplified edge (Ramer–Douglas–Peucker) changes nothing
+// the eye can see and makes each stroke several times cheaper to rasterise —
+// which is what a dense page costs on every scroll and zoom frame.
+const OUTLINE_EPS = 0.03; // world px
+// Screens of ink kept mounted beyond each edge of the view (see inkWindow).
+const INK_MARGIN = 1.5;
+function thinOutline(pts) {
+  const n = pts.length;
+  if (n < 8) return pts;
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const stack = [0, n - 1];
+  while (stack.length) {
+    const b = stack.pop(), a = stack.pop();
+    if (b - a < 2) continue;
+    const ax = pts[a][0], ay = pts[a][1];
+    const dx = pts[b][0] - ax, dy = pts[b][1] - ay;
+    const len2 = dx * dx + dy * dy;
+    let worst = -1, at = -1;
+    for (let i = a + 1; i < b; i++) {
+      const px = pts[i][0] - ax, py = pts[i][1] - ay;
+      let d;
+      if (len2 === 0) d = px * px + py * py;
+      else {
+        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / len2));
+        const ex = px - t * dx, ey = py - t * dy;
+        d = ex * ex + ey * ey;
+      }
+      if (d > worst) { worst = d; at = i; }
+    }
+    if (worst > OUTLINE_EPS * OUTLINE_EPS) { keep[at] = 1; stack.push(a, at, at, b); }
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[i]);
+  return out.length >= 3 ? out : pts;
+}
 export function gelStrokePath(points, width, shape, streamline, flat) {
   if (!points || points.length === 0) return '';
   const K = INK_SCALE;
@@ -532,7 +559,7 @@ export function gelStrokePath(points, width, shape, streamline, flat) {
     last: true,
   });
   if (!scaled.length) return '';
-  const outline = scaled.map(([x, y]) => [x / K, y / K]);
+  const outline = thinOutline(scaled.map(([x, y]) => [x / K, y / K]));
   // Smooth the outline polygon with quadratic curves through midpoints.
   const d = outline.reduce(
     (acc, [x0, y0], i, arr) => {
@@ -764,7 +791,7 @@ const inkPathCache = new WeakMap();
 export function inkPaths(stroke) {
   let c = inkPathCache.get(stroke);
   if (!c) {
-    c = { outline: gelStrokePath(stroke.points, stroke.width, stroke.shape, stroke.sl, stroke.hl), hit: pointsToPath(stroke.points) };
+    c = { outline: gelStrokePath(stroke.points, stroke.width, stroke.shape, stroke.sl, stroke.hl) };
     inkPathCache.set(stroke, c);
   }
   return c;
@@ -777,34 +804,102 @@ function strokeFarFrom(stroke, cx, cy, radius) {
   return cx < b.x0 - pad || cx > b.x1 + pad || cy < b.y0 - pad || cy > b.y1 + pad;
 }
 
-const InkStroke = memo(function InkStroke({ stroke, selectable, selected, onDown }) {
-  const { outline, hit } = inkPaths(stroke);
+// One DOM element per stroke. Clicks are not caught by the strokes themselves
+// (that took a second, invisible path each and re-rendered every stroke when
+// the tool changed) — the canvas hit-tests the ink geometrically (strokeAt).
+const InkStroke = memo(function InkStroke({ stroke, selected }) {
   return (
-    <g onMouseDown={selectable ? (e) => onDown(e, stroke.id) : undefined}>
-      {/* Wide invisible hit band along the centerline — makes thin strokes
-          easy to click without changing how they look. */}
-      {selectable && (
-        <path
-          d={hit}
-          fill="none"
-          stroke="transparent"
-          strokeWidth={Math.max(16, stroke.width || 2)}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-        />
-      )}
-      <path
-        d={outline}
-        className={`freehand-stroke gel${selected ? ' in-selection' : ''}`}
-        fill={stroke.color || '#cf7bf0'}
-        fillOpacity={(stroke.opacity == null ? 100 : stroke.opacity) / 100}
-        stroke="none"
-        style={{ pointerEvents: 'none' }}
-      />
-    </g>
+    <path
+      d={inkPaths(stroke).outline}
+      className={`freehand-stroke gel${selected ? ' in-selection' : ''}`}
+      fill={stroke.color || '#cf7bf0'}
+      fillOpacity={(stroke.opacity == null ? 100 : stroke.opacity) / 100}
+      stroke="none"
+      style={{ pointerEvents: 'none' }}
+    />
   );
 });
+// Ink window: only the strokes near the view are in the DOM (and only they
+// get their outlines built up front) — a notebook is thousands of strokes, a
+// screen shows a few hundred. `box` is what is mounted (the view plus
+// INK_MARGIN screens on every side); it is recomputed when the view leaves
+// `safe` (half of that margin), i.e. well before anything unmounted could
+// show. The window lives in this component's own state, so following the view
+// re-renders the ink list only, never the canvas around it.
+function inkWindowOf(vp, rootEl) {
+  const r = rootEl ? rootEl.getBoundingClientRect() : null;
+  const w = ((r && r.width) || (typeof window !== 'undefined' && window.innerWidth) || 1200) / vp.zoom;
+  const h = ((r && r.height) || (typeof window !== 'undefined' && window.innerHeight) || 800) / vp.zoom;
+  const x = -vp.panX / vp.zoom, y = -vp.panY / vp.zoom;
+  const m = INK_MARGIN;
+  return {
+    zoom: vp.zoom,
+    box: { x0: x - w * m, y0: y - h * m, x1: x + w * (1 + m), y1: y + h * (1 + m) },
+    safe: { x0: x - w * m / 2, y0: y - h * m / 2, x1: x + w * (1 + m / 2), y1: y + h * (1 + m / 2) },
+  };
+}
+const InkLayer = memo(forwardRef(function InkLayer({ strokes, selectedIds, vpRef, rootRef }, ref) {
+  // eslint-disable-next-line react-hooks/refs -- read once, for the first window
+  const [win, setWin] = useState(() => inkWindowOf(vpRef.current, rootRef.current));
+  const winRef = useRef(win);
+  useImperativeHandle(ref, () => ({
+    track(vp) {
+      const cur = winRef.current;
+      const r = rootRef.current ? rootRef.current.getBoundingClientRect() : null;
+      if (!r || !r.width) return;
+      const x = -vp.panX / vp.zoom, y = -vp.panY / vp.zoom;
+      const x1 = x + r.width / vp.zoom, y1 = y + r.height / vp.zoom;
+      const s = cur.safe;
+      // Zooming in a lot would leave a (now far too large) window mounted: shrink it.
+      if (x >= s.x0 && y >= s.y0 && x1 <= s.x1 && y1 <= s.y1 && vp.zoom < cur.zoom * 2.5) return;
+      const next = inkWindowOf(vp, rootRef.current);
+      winRef.current = next;
+      // A transition: React renders the new list in slices between frames, so
+      // a scroll or a pen stroke in progress is never held up by it.
+      startTransition(() => setWin(next));
+    },
+  }), [rootRef]);
+  // Selected strokes are always mounted: they may be dragged in from anywhere.
+  const shown = useMemo(() => {
+    const { x0, y0, x1, y1 } = win.box;
+    return strokes.filter((st) => {
+      const b = boxOfStroke(st);
+      return (b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1) || selectedIds.has(st.id);
+    });
+  }, [strokes, win, selectedIds]);
+  // Outlines of the rest are prepared in idle moments, nearest first, so that
+  // scrolling onto a page only has to mount it.
+  useEffect(() => {
+    const cy = (win.box.y0 + win.box.y1) / 2, cx = (win.box.x0 + win.box.x1) / 2;
+    const todo = strokes.filter((st) => !inkPathCache.has(st));
+    if (!todo.length) return undefined;
+    const dist = (st) => { const b = boxOfStroke(st); return Math.abs((b.y0 + b.y1) / 2 - cy) + Math.abs((b.x0 + b.x1) / 2 - cx); };
+    todo.sort((a, b) => dist(b) - dist(a)); // nearest last → pop()
+    let timer = 0;
+    const step = () => {
+      const until = performance.now() + 6;
+      while (todo.length && performance.now() < until) inkPaths(todo.pop());
+      if (todo.length) timer = setTimeout(step, 40);
+    };
+    timer = setTimeout(step, 300);
+    return () => clearTimeout(timer);
+  }, [strokes, win]);
+  return shown.map((stroke) => <InkStroke key={stroke.id} stroke={stroke} selected={selectedIds.has(stroke.id)} />);
+}));
+// Topmost stroke under a world point (ink lies over the highlighter), or null.
+// A thin stroke is caught within 8 px of its centre line.
+function strokeAt(strokes, x, y) {
+  let under = null;
+  for (let i = (strokes || []).length - 1; i >= 0; i--) {
+    const st = strokes[i];
+    if (under && st.hl) continue;
+    const tol = Math.max(8, (st.width || 2) / 2);
+    if (strokeFarFrom(st, x, y, tol) || !strokeHitsCircle(st, x, y, tol)) continue;
+    if (!st.hl) return st.id;
+    under = st;
+  }
+  return under ? under.id : null;
+}
 
 /* ================================================================
    CANVAS COMPONENT
@@ -919,10 +1014,22 @@ export default function Canvas({
     const r = rootRef.current.getBoundingClientRect();
     return clampViewport(vp, layout, r.width, r.height);
   }, []);
+  // The ink layer mounts only the strokes near the view; it follows the view
+  // through this handle (no render of the whole canvas — see InkLayer).
+  const inkLayerRef = useRef(null);
+  const trackInkWindow = useCallback((vp) => { if (inkLayerRef.current) inkLayerRef.current.track(vp); }, []);
+  useEffect(() => { trackInkWindow(viewport); }, [viewport, trackInkWindow]);
+  useEffect(() => {
+    if (!rootRef.current || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => trackInkWindow(vpRef.current));
+    ro.observe(rootRef.current);
+    return () => ro.disconnect();
+  }, [trackInkWindow]);
   // Imperative viewport write (DOM only — no React render per frame).
   const writeVp = useCallback((next) => {
     const vp = clampVp(next);
     vpRef.current = vp;
+    trackInkWindow(vp);
     if (transformRef.current) {
       transformRef.current.style.transform = `translate(${vp.panX}px, ${vp.panY}px) scale(${vp.zoom})`;
     }
@@ -933,7 +1040,7 @@ export default function Canvas({
       gridEl.style.backgroundPosition = `${vp.panX % gs}px ${vp.panY % gs}px`;
     }
     return vp;
-  }, [clampVp]);
+  }, [clampVp, trackInkWindow]);
   const gestureRef = useRef({ onTwoFingerTap, onThreeFingerTap, onDoubleTap, onFingerLongPress, onPenSeen });
   useEffect(() => { gestureRef.current = { onTwoFingerTap, onThreeFingerTap, onDoubleTap, onFingerLongPress, onPenSeen }; }, [onTwoFingerTap, onThreeFingerTap, onDoubleTap, onFingerLongPress, onPenSeen]);
   const onAddStrokesRef = useRef(onAddStrokes);
@@ -1081,31 +1188,42 @@ export default function Canvas({
     el.style.height = Math.abs(dy) + 'px';
     el.classList.toggle('closing', dy < 0);
   };
-  // Click / drag on a stroke in Select mode. Kept in a ref behind a stable
-  // callback so the memoised stroke elements don't re-render with the canvas.
-  const strokeDown = (e, strokeId) => {
-    if (toolMode !== 'select') return;
-    e.stopPropagation();
-    onSelect(null, null);
-    // Alt-drag: drag a copy. Otherwise keep a multi-selection if this stroke is
-    // already part of one, or select just this stroke.
-    if (e.altKey && onAltDuplicate) {
-      onAltDuplicate('stroke', strokeId);
-    } else if (!selection.strokeIds.has(strokeId)) {
-      onSelectionChange({ nodeIds: new Set(), arrowIds: new Set(), strokeIds: new Set([strokeId]) });
-    }
-    // Start a move drag immediately (drag to reposition the stroke).
+  // Press on ink in Select mode (capture phase: the ink lies over the nodes
+  // and the page, but its elements take no pointer events — see InkStroke).
+  const pressedStrokeRef = useRef(null);
+  const onStrokePress = (e) => {
+    if (toolMode !== 'select' || e.button !== 0) return;
+    const t = e.target;
+    if (!t || !t.closest || !rootRef.current) return;
+    const onPage = t === rootRef.current || t.classList.contains('canvas-grid') || t.classList.contains('canvas-transform') || t.classList.contains('select-hit-layer');
+    if (!onPage && !t.closest('.node-layer, .arrow-layer')) return; // handles, panels: above the ink
+    if (t.closest('[contenteditable="true"]')) return; // typing in a node
     const rect = rootRef.current.getBoundingClientRect();
-    const world = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+    const world = screenToWorld((activePenPos ? activePenPos.x : e.clientX) - rect.left, (activePenPos ? activePenPos.y : e.clientY) - rect.top);
+    const strokeId = strokeAt(uniqueStrokes, world.x, world.y);
+    if (strokeId == null) return;
+    // Ink moves only once it is selected: a press on a stroke that is not
+    // selected behaves like a press on the page (a drag draws the selection
+    // rectangle / loop), and a plain click selects the stroke. So handwriting
+    // can't be dragged out of place by accident.
+    if (!selection.strokeIds.has(strokeId) && !(e.altKey && onAltDuplicate)) {
+      pressedStrokeRef.current = strokeId;
+      if (!onPage) { e.stopPropagation(); onCanvasMouseDown(e); }
+      return; // on the page the event goes on to onCanvasMouseDown by itself
+    }
+    e.stopPropagation();
+    e.preventDefault();
+    onSelect(null, null);
+    // Alt-drag: drag a copy.
+    if (e.altKey && onAltDuplicate) onAltDuplicate('stroke', strokeId);
+    // Drag the selection this stroke belongs to.
     dragState.current = {
       type: 'selectionDrag',
       startWorldX: world.x, startWorldY: world.y,
       lastWorldX: world.x, lastWorldY: world.y,
     };
   };
-  const strokeDownRef = useRef(strokeDown);
-  useEffect(() => { strokeDownRef.current = strokeDown; });
-  const onStrokeMouseDown = useCallback((e, strokeId) => strokeDownRef.current(e, strokeId), []);
+
 
 
   /* ================================================================
@@ -1887,7 +2005,9 @@ export default function Canvas({
           }
 
           for (const stroke of currentStrokes) {
-            if (stroke.points && stroke.points.some(p => p.x >= rx && p.x <= rx + rw && p.y >= ry && p.y <= ry + rh)) {
+            const sb = boxOfStroke(stroke);
+          if (sb.x1 < rx || sb.x0 > rx + rw || sb.y1 < ry || sb.y0 > ry + rh) continue;
+          if (stroke.points && stroke.points.some(p => p.x >= rx && p.x <= rx + rw && p.y >= ry && p.y <= ry + rh)) {
               selStrokeIds.add(stroke.id);
             }
           }
@@ -2103,8 +2223,10 @@ export default function Canvas({
   useEffect(() => { onUpdateArrowLiveRef.current = onUpdateArrowLive; }, [onUpdateArrowLive]);
 
   const onCanvasMouseDown = useCallback((e) => {
+    const viaStroke = pressedStrokeRef.current; // press on an unselected stroke (strokeDown)
+    pressedStrokeRef.current = null;
     if (e.button !== 0 && e.button !== 1) return;
-    const isBackground = e.target === rootRef.current || e.target.classList.contains('canvas-grid') || e.target.classList.contains('canvas-transform') || e.target.classList.contains('drawing-layer') || e.target.classList.contains('eraser-hit-layer') || e.target.classList.contains('select-hit-layer');
+    const isBackground = viaStroke != null || e.target === rootRef.current || e.target.classList.contains('canvas-grid') || e.target.classList.contains('canvas-transform') || e.target.classList.contains('drawing-layer') || e.target.classList.contains('eraser-hit-layer') || e.target.classList.contains('select-hit-layer');
 
     if (!isBackground) return;
 
@@ -2228,7 +2350,7 @@ export default function Canvas({
 
       if (selectFree) { // lasso
         e.preventDefault();
-        dragState.current = { type: 'lasso', points: [world] };
+        dragState.current = { type: 'lasso', points: [world], clickStroke: viaStroke };
         return;
       }
 
@@ -2241,6 +2363,7 @@ export default function Canvas({
         startPanX: vpRef.current.panX,
         startPanY: vpRef.current.panY,
         moved: false,
+        clickStroke: viaStroke,
       };
       return;
     }
@@ -2689,6 +2812,7 @@ export default function Canvas({
 
       if (ds.type === 'rectSelect') {
         ds.moved = true;
+        if (Math.hypot(mx - ds.startScreen.x, my - ds.startScreen.y) > 4) ds.far = true;
         const vp = vpRef.current;
         const currentWorld = {
           x: (mx - vp.panX) / vp.zoom,
@@ -2722,6 +2846,8 @@ export default function Canvas({
         }
 
         for (const stroke of currentStrokes) {
+          const sb = boxOfStroke(stroke);
+          if (sb.x1 < rx || sb.x0 > rx + rw || sb.y1 < ry || sb.y0 > ry + rh) continue;
           if (stroke.points && stroke.points.some(p => p.x >= rx && p.x <= rx + rw && p.y >= ry && p.y <= ry + rh)) {
             selStrokeIds.add(stroke.id);
           }
@@ -3256,7 +3382,14 @@ export default function Canvas({
       }
       if (ds && ds.type === 'lasso') {
         if (lassoRAF.current) { cancelAnimationFrame(lassoRAF.current); lassoRAF.current = 0; }
-        const found = lassoSelect(ds.points, nodesRef.current, arrowsRef.current, drawStrokesRef.current, nodeHeightRef.current);
+        let found = lassoSelect(ds.points, nodesRef.current, arrowsRef.current, drawStrokesRef.current, nodeHeightRef.current);
+        // A click (no loop drawn) on a stroke selects that stroke.
+        if (ds.clickStroke != null) {
+          const tiny = 4 / vpRef.current.zoom;
+          if (ds.points.every((q) => Math.abs(q.x - ds.points[0].x) <= tiny && Math.abs(q.y - ds.points[0].y) <= tiny)) {
+            found = { nodeIds: new Set(), arrowIds: new Set(), strokeIds: new Set([ds.clickStroke]) };
+          }
+        }
         onSelectionChange(found);
         paintLasso(null);
         if (onLassoEndRef.current) onLassoEndRef.current(found.nodeIds.size + found.strokeIds.size > 0);
@@ -3271,9 +3404,9 @@ export default function Canvas({
       }
       if (ds && ds.type === 'rectSelect') {
         setSelectRect(null);
-        // If user didn't move, it was a click on empty space -> already cleared selection
-        if (!ds.moved) {
-          // Start panning instead
+        // A click (no rectangle dragged) on a stroke selects that stroke.
+        if (!ds.far && ds.clickStroke != null) {
+          onSelectionChange({ nodeIds: new Set(), arrowIds: new Set(), strokeIds: new Set([ds.clickStroke]) });
         }
       }
       if (ds && ds.type === 'textHl') {
@@ -4772,6 +4905,7 @@ export default function Canvas({
     <div
       ref={rootRef}
       className={`canvas-root${isOverview ? ' overview' : ''}${cursorClass}${docLayout ? ' doc-mode' : ''}`}
+      onMouseDownCapture={onStrokePress}
       onMouseDown={onCanvasMouseDown}
       onDoubleClick={toolMode === 'select' ? onCanvasDoubleClick : undefined}
       onMouseLeave={onCanvasMouseLeave}
@@ -4870,15 +5004,7 @@ export default function Canvas({
         {/* Freehand drawing layer */}
         <svg className={`drawing-layer${toolMode === 'draw' ? ' active' : ''}`} width="1" height="1">
           {/* Persisted strokes — gel-pen fill outlines (memoised per stroke) */}
-          {uniqueStrokes.map((stroke) => (
-            <InkStroke
-              key={stroke.id}
-              stroke={stroke}
-              selectable={toolMode === 'select'}
-              selected={selection.strokeIds.has(stroke.id)}
-              onDown={onStrokeMouseDown}
-            />
-          ))}
+          <InkLayer ref={inkLayerRef} strokes={uniqueStrokes} selectedIds={selection.strokeIds} vpRef={vpRef} rootRef={rootRef} />
           {/* Live preview while drawing — painted imperatively (setDrawingPreview) */}
           <path ref={previewPathRef} className="freehand-stroke gel" stroke="none" style={{ display: 'none', pointerEvents: 'none' }} />
         </svg>

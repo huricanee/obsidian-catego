@@ -10,6 +10,8 @@
 import { serializeToDsl } from './shared/dslExport.js';
 // @ts-ignore
 import { parseDsl } from './shared/dsl.js';
+// @ts-ignore — compact on-disk form of handwriting
+import { strokesJson, unpackStrokes } from './shared/inkCodec.js';
 
 export interface CategoBoard {
   nodes: Record<string, any>;
@@ -49,19 +51,15 @@ export function serializeBoard(board: CategoBoard): string {
     regions: board.regions,
     doc: board.doc || null,
   }).text;
-  const extras = {
-    version: 2,
-    notes: board.notes || {},
-    ...(board.agentApplied && board.agentApplied.length ? { agentApplied: board.agentApplied.slice(-2000) } : {}),
-    full: {
-      nodes: board.nodes || {},
-      arrows: board.arrows || {},
-      regions: board.regions || {},
-      strokes: board.strokes || [],
-      doc: board.doc || null,
-    },
-  };
-  return `${dsl}\n\n${EXTRAS_SENTINEL}\n${JSON.stringify(extras)}\n`;
+  // Written by hand rather than with one JSON.stringify: the ink is by far the
+  // largest part, and its text is cached per stroke (src/inkCodec.js), so a
+  // save re-encodes only the strokes that changed.
+  const J = JSON.stringify;
+  const applied = board.agentApplied && board.agentApplied.length ? `,"agentApplied":${J(board.agentApplied.slice(-2000))}` : '';
+  const extras = `{"version":3,"notes":${J(board.notes || {})}${applied},"full":{`
+    + `"nodes":${J(board.nodes || {})},"arrows":${J(board.arrows || {})},"regions":${J(board.regions || {})},`
+    + `"strokes":${strokesJson(board.strokes || [])},"doc":${J(board.doc || null)}}}`;
+  return `${dsl}\n\n${EXTRAS_SENTINEL}\n${extras}\n`;
 }
 
 // --- parse ---------------------------------------------------------------
@@ -112,7 +110,7 @@ export function parseBoard(text: string): CategoBoard {
       nodes: extras.full.nodes || {},
       arrows: extras.full.arrows || {},
       regions: extras.full.regions || {},
-      strokes: extras.full.strokes || [],
+      strokes: unpackStrokes(extras.full.strokes),
       notes: extras.notes || {},
       doc: extras.full.doc || null,
       agentApplied: Array.isArray(extras.agentApplied) ? extras.agentApplied : [],
@@ -154,7 +152,7 @@ export function parseBoard(text: string): CategoBoard {
     arrows[id] = arrow;
   }
 
-  return { nodes, arrows, regions, strokes: extras.strokes || [], notes: extras.notes || {}, doc: parsed.doc || null, agentApplied: Array.isArray(extras.agentApplied) ? extras.agentApplied : [] };
+  return { nodes, arrows, regions, strokes: unpackStrokes(extras.strokes), notes: extras.notes || {}, doc: parsed.doc || null, agentApplied: Array.isArray(extras.agentApplied) ? extras.agentApplied : [] };
 }
 
 // --- note → node ---------------------------------------------------------
